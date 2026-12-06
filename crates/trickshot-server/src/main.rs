@@ -7,14 +7,17 @@ mod egress;
 mod error;
 mod handlers;
 mod keys;
+mod rate_limit;
 mod socks;
 mod ssrf;
 mod tunnel;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::get;
 use clap::Parser;
 use notify::event::EventKind;
@@ -27,6 +30,7 @@ use crate::chrome::{Chrome, ChromeConfig};
 use crate::config::{Cli, Cmd, Config};
 use crate::egress::EgressGuard;
 use crate::keys::{KeyStore, Role};
+use crate::rate_limit::RateLimiter;
 use crate::tunnel::TunnelRegistry;
 
 /// Shared application state handed to every handler.
@@ -82,7 +86,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!(addr = %bind, "listening");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
 }
 
@@ -228,11 +232,99 @@ fn build_router(state: Arc<AppState>) -> Router {
             handlers::require_api_key,
         ));
 
-    Router::new()
+    let limiter = Arc::new(RateLimiter::new(
+        state.config.rate_limit_per_sec,
+        state.config.rate_limit_burst,
+        state.config.trust_x_forwarded_for,
+    ));
+
+    protect(authed.merge(admin), limiter)
         .route("/health", get(handlers::health))
-        .merge(authed)
-        .merge(admin)
+        .route("/healthz", get(handlers::health))
+        .route("/version", get(handlers::version))
         // Per-request access log; enable with `tower_http=debug` in RUST_LOG.
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+const MAX_BODY_BYTES: usize = 64 * 1024;
+
+/// Rate-limit and body-cap every route of `router`.
+fn protect<S: Clone + Send + Sync + 'static>(
+    router: Router<S>,
+    limiter: Arc<RateLimiter>,
+) -> Router<S> {
+    router
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(axum::middleware::from_fn_with_state(limiter, rate_limit::enforce))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use axum::routing::post;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    fn app(per_sec: u32, burst: u32) -> Router {
+        let limited = Router::new()
+            .route("/shot", get(|| async { "png" }))
+            .route("/admin/keys", post(|body: String| async move { body.len().to_string() }));
+        protect(limited, Arc::new(RateLimiter::new(per_sec, burst, true)))
+            .route("/health", get(|| async { "ok" }))
+            .route("/version", get(handlers::version))
+    }
+
+    fn get_from(path: &str, client: &str) -> Request<Body> {
+        Request::get(path).header("x-forwarded-for", client).body(Body::empty()).unwrap()
+    }
+
+    async fn status(app: &Router, req: Request<Body>) -> StatusCode {
+        app.clone().oneshot(req).await.unwrap().status()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn limited_routes_answer_429_per_forwarded_client_and_refill() {
+        let app = app(1, 2);
+        let a = "198.51.100.1, 203.0.113.7";
+        assert_eq!(status(&app, get_from("/shot", a)).await, StatusCode::OK);
+        assert_eq!(status(&app, get_from("/shot", a)).await, StatusCode::OK);
+        let resp = app.clone().oneshot(get_from("/shot", a)).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(resp.headers()[header::RETRY_AFTER], "1");
+
+        assert_eq!(status(&app, get_from("/shot", "203.0.113.8")).await, StatusCode::OK);
+        assert_eq!(status(&app, get_from("/health", a)).await, StatusCode::OK);
+        assert_eq!(status(&app, get_from("/version", a)).await, StatusCode::OK);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(status(&app, get_from("/shot", a)).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn zero_rate_disables_the_limit() {
+        let app = app(0, 1);
+        for _ in 0..5 {
+            assert_eq!(status(&app, get_from("/shot", "203.0.113.7")).await, StatusCode::OK);
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_request_body_is_rejected() {
+        let app = app(0, 1);
+        let post =
+            |len: usize| Request::post("/admin/keys").body(Body::from(vec![b'x'; len])).unwrap();
+        assert_eq!(status(&app, post(MAX_BODY_BYTES)).await, StatusCode::OK);
+        assert_eq!(status(&app, post(MAX_BODY_BYTES + 1)).await, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn version_reports_the_crate_version() {
+        let resp = app(0, 1).oneshot(get_from("/version", "203.0.113.7")).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v, serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }));
+    }
 }

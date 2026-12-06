@@ -87,6 +87,20 @@ pub struct Config {
     /// Drop a reverse tunnel after this many seconds with no WebSocket traffic.
     #[arg(long, env = "TRICKSHOT_TUNNEL_IDLE_SECS", default_value_t = 300)]
     pub tunnel_idle_secs: u64,
+
+    /// Sustained requests/second per client on every route except health and
+    /// version; 0 disables.
+    #[arg(long, env = "TRICKSHOT_RATE_LIMIT_PER_SEC", default_value_t = 2)]
+    pub rate_limit_per_sec: u32,
+
+    /// Burst capacity per client.
+    #[arg(long, env = "TRICKSHOT_RATE_LIMIT_BURST", default_value_t = 20)]
+    pub rate_limit_burst: u32,
+
+    /// Key rate limits on the last X-Forwarded-For hop. Enable only behind a
+    /// proxy that appends it.
+    #[arg(long, env = "TRICKSHOT_TRUST_X_FORWARDED_FOR", default_value_t = false)]
+    pub trust_x_forwarded_for: bool,
 }
 
 impl Config {
