@@ -57,6 +57,10 @@ pub struct ChromeConfig {
 /// otherwise; this removes that implicit bypass.
 const PROXY_BYPASS: &str = "<-loopback>";
 
+/// Extra time a caller waits past the render timeout for the page and context
+/// teardown; past it the caller gets `Timeout` and teardown finishes detached.
+const CLEANUP_GRACE: Duration = Duration::from_secs(5);
+
 /// A long-lived headless Chrome instance plus the background task that drives
 /// its CDP connection.
 pub struct Chrome {
@@ -79,6 +83,7 @@ impl Chrome {
             .window_size(cfg.width, cfg.height)
             .arg("disable-dev-shm-usage")
             .arg("disable-gpu")
+            .arg("disable-gpu-shader-disk-cache")
             .arg("hide-scrollbars")
             .arg("force-color-profile=srgb")
             .arg(("proxy-server", cfg.egress_proxy.as_str()))
@@ -139,17 +144,20 @@ impl Chrome {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(ApiError::BadRequest("only http(s) urls allowed".into()));
         }
+        let wait = req.timeout + CLEANUP_GRACE;
         let this = self.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _permit = this
                 .permits
                 .acquire()
                 .await
                 .map_err(|_| ApiError::Internal("chrome engine closed".into()))?;
             this.render_inner(&url, &req).await
-        })
-        .await
-        .map_err(|e| ApiError::Internal(format!("render task: {e}")))?
+        });
+        match tokio::time::timeout(wait, task).await {
+            Ok(joined) => joined.map_err(|e| ApiError::Internal(format!("render task: {e}")))?,
+            Err(_) => Err(ApiError::Timeout),
+        }
     }
 
     async fn render_inner(&self, url: &Url, req: &ShotRequest) -> Result<Vec<u8>, ApiError> {
@@ -382,7 +390,7 @@ mod e2e {
         assert_eq!(after_hangup, baseline);
     }
 
-    async fn assert_liveness_drops_when_browser_dies(chrome: &Chrome) {
+    async fn assert_liveness_drops_when_browser_dies(chrome: &Arc<Chrome>) {
         assert!(chrome.is_alive().await);
         let _ = chrome
             .browser
@@ -390,5 +398,16 @@ mod e2e {
             .await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!chrome.is_alive().await, "liveness should drop once the browser is gone");
+
+        let req = ShotRequest {
+            url: "http://127.0.0.1:9/".into(),
+            width: 800,
+            height: 600,
+            scale: 1.0,
+            timeout: Duration::from_secs(1),
+            proxy_server: None,
+        };
+        let res = tokio::time::timeout(CLEANUP_GRACE * 2, chrome.render(req)).await;
+        assert!(matches!(res, Ok(Err(_))), "a shot on a dead browser must fail, got {res:?}");
     }
 }

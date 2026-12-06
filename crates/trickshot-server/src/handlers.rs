@@ -21,6 +21,10 @@ pub async fn health(State(state): State<Arc<AppState>>) -> (StatusCode, &'static
     health_status(state.chrome.is_alive().await)
 }
 
+pub async fn version() -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }))
+}
+
 const fn health_status(chrome_alive: bool) -> (StatusCode, &'static str) {
     if chrome_alive {
         (StatusCode::OK, "ok")

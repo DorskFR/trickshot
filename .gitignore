@@ -7,3 +7,5 @@
 
 # CLAUDE.md is ignored by the user's global gitignore; track it in this repo
 !CLAUDE.md
+/tmp
+!docs/assets/*.png

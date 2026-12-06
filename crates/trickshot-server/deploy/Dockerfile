@@ -1,29 +1,14 @@
-# Build trickshot on bookworm-based rust so the binary matches the bookworm-slim
-# runtime glibc.
-FROM rust:1.90-slim-bookworm AS builder
-
+FROM rust:1.100-alpine@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS builder
+RUN apk add --no-cache musl-dev
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
-RUN cargo build --release -p trickshot
+RUN cargo build --release --locked -p trickshot
 
-# ── Runtime: trickshot + the Chromium it drives over CDP ─────────────────────
-FROM debian:bookworm-slim
-
-# Runtime deps. trickshot itself only needs ca-certificates/libssl3; `chromium`
-# backs the /shot (CDP) endpoint and pulls its own large dep tree. The font set
-# (incl. CJK) is what Chromium needs to render text correctly headless.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates libssl3 \
-      chromium \
-      fontconfig fonts-liberation fonts-noto-cjk libfreetype6 \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN useradd --system --uid 65532 --user-group --create-home --home-dir /home/trickshot trickshot \
-    && install -d -o 65532 -g 65532 /data
-
+FROM ghcr.io/dorskfr/base-alpine:3.24@sha256:c1dea1d83bb3467df8b4bf10e51f5b9f289cfe14b7dfa54e66cb1f4c1fc81c8e
+RUN apk add --no-cache chromium fontconfig font-liberation font-noto-cjk \
+    && install -d -o 65532 -g 65532 /data /home/nonroot
 COPY --from=builder /app/target/release/trickshot /usr/local/bin/trickshot
-
 ENV TRICKSHOT_BIND=0.0.0.0:8900 \
     TRICKSHOT_CHROME_BIN=/usr/bin/chromium
 EXPOSE 8900
