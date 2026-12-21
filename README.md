@@ -62,6 +62,7 @@ Full API: [docs/api.md](docs/api.md). CLI: [docs/ts.md](docs/ts.md).
 | `TRICKSHOT_RATE_LIMIT_PER_SEC` / `_BURST` | `2` / `20` | per-client token bucket, `0` disables |
 | `TRICKSHOT_TRUST_X_FORWARDED_FOR` | `false` | key the limit on the last `X-Forwarded-For` hop |
 | `TRICKSHOT_ALLOW_PRIVATE_TARGETS` | `false` | allow private and reserved addresses |
+| `RUST_LOG` | `info` | log filter; `chromiumoxide::handler` is held at `error` unless `RUST_LOG` names it |
 
 All variables: [.env.example](.env.example).
 
