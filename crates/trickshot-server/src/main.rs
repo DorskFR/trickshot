@@ -45,7 +45,7 @@ pub struct AppState {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(log_filter(std::env::var(EnvFilter::DEFAULT_ENV).ok().as_deref()))
         .with(fmt::layer())
         .init();
 
@@ -60,6 +60,17 @@ async fn main() -> anyhow::Result<()> {
         Some(Cmd::Serve(config)) => serve(config).await,
         None => serve(cli.serve).await,
     }
+}
+
+/// chromiumoxide's generated CDP schema lags Chromium, so every message it cannot
+/// decode is a WARN while renders still succeed. The quiet directive goes first so
+/// a `RUST_LOG` directive for the same target replaces it.
+const QUIET_CDP: &str = "chromiumoxide::handler=error";
+
+fn log_filter(rust_log: Option<&str>) -> EnvFilter {
+    let user = rust_log.filter(|s| !s.trim().is_empty()).unwrap_or("info");
+    EnvFilter::try_new(format!("{QUIET_CDP},{user}"))
+        .unwrap_or_else(|_| EnvFilter::new(format!("{QUIET_CDP},info")))
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {
@@ -267,6 +278,43 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+
+    fn cdp_levels_logged(rust_log: Option<&str>) -> Vec<tracing::Level> {
+        use std::sync::Mutex;
+        use tracing_subscriber::layer::Context;
+
+        struct Capture(Arc<Mutex<Vec<tracing::Level>>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Capture {
+            fn on_event(&self, ev: &tracing::Event<'_>, _: Context<'_, S>) {
+                if ev.metadata().target() == "chromiumoxide::handler" {
+                    self.0.lock().unwrap().push(*ev.metadata().level());
+                }
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sub =
+            tracing_subscriber::registry().with(log_filter(rust_log)).with(Capture(seen.clone()));
+        tracing::subscriber::with_default(sub, || {
+            tracing::warn!(target: "chromiumoxide::handler", "WS Invalid message");
+            tracing::error!(target: "chromiumoxide::handler", "boom");
+        });
+        Arc::try_unwrap(seen).unwrap().into_inner().unwrap()
+    }
+
+    #[test]
+    fn cdp_handler_warnings_are_dropped_unless_rust_log_targets_them() {
+        use tracing::Level;
+        assert_eq!(cdp_levels_logged(None), [Level::ERROR]);
+        assert_eq!(cdp_levels_logged(Some("info")), [Level::ERROR]);
+        assert_eq!(cdp_levels_logged(Some("debug")), [Level::ERROR]);
+        assert_eq!(cdp_levels_logged(Some("not a = filter!!")), [Level::ERROR]);
+        assert_eq!(
+            cdp_levels_logged(Some("info,chromiumoxide::handler=warn")),
+            [Level::WARN, Level::ERROR]
+        );
+        assert_eq!(cdp_levels_logged(Some("chromiumoxide::handler=off")), [Level::ERROR; 0]);
+    }
 
     fn app(per_sec: u32, burst: u32) -> Router {
         let limited = Router::new()
