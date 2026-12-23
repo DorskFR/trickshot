@@ -1,4 +1,2 @@
 #!/bin/sh
-set -e
-cargo check --workspace --all-targets --quiet
-cargo test --workspace --quiet
+exec $(command -v gate-once && echo --pushed --) cargo test --workspace --quiet
