@@ -6,7 +6,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 RUN cargo auditable build --release --locked -p trickshot
 
-FROM ghcr.io/dorskfr/base-alpine:3.24@sha256:362703c19ee8e3004e86b0d787dd333e590a4ec8bdf4301b8423a714a56e33a1
+FROM ghcr.io/dorskfr/base-alpine:3.24@sha256:6628d8c3807c8afc51743c942b2b61e8ee8e7113239457eff39a59754fc7e11d
 USER root
 RUN apk add --no-cache chromium fontconfig font-liberation font-noto-cjk \
     && install -d -o 65532 -g 65532 /data /home/nonroot
