@@ -14,7 +14,7 @@ Real-browser end-to-end test (egress guard, teardown, liveness):
 TRICKSHOT_TEST_CHROME=/path/to/chromium cargo test -p trickshot -- --ignored
 ```
 
-Hooks: `.githooks/pre-commit` (fmt + clippy), `.githooks/pre-push` (check + tests).
+The checks at a commit (fmt + clippy) and a push (tests) are listed in `kihon.toml`; [kihon](https://github.com/DorskFR/kihon) runs them.
 
 ## README hero
 
