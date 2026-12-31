@@ -469,11 +469,26 @@ fn set_disabled(path: &Path, id: &str, disabled: bool) -> Result<(), ApiError> {
 mod tests {
     use super::*;
 
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<Vec<Scratch>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A store in a folder of its own, removed when the test ends, passed or failed: every test
+    /// runs on a thread of its own.
     fn store() -> Arc<KeyStore> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("trickshot-keys-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        SCRATCH.with_borrow_mut(|dirs| dirs.push(Scratch(dir.clone())));
         KeyStore::load(dir.join("keys.json")).unwrap()
     }
 
